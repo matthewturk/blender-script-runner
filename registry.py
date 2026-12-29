@@ -139,6 +139,21 @@ def _unregister_dynamic(kind):
     _dynamic_classes[kind].clear()
 
 
+def _unregister_failed(kind, name):
+    """Undo whatever part of `name`'s registration succeeded."""
+    attr = prop_attr(kind, name)
+    op_name = f"SR_OT_dynamic_{name}"
+    for cls in [c for c in _dynamic_classes[kind]
+                if getattr(c, "_scene_attr", None) == attr or c.__name__ == op_name]:
+        if hasattr(bpy.types.Scene, attr) and getattr(cls, "_scene_attr", None) == attr:
+            delattr(bpy.types.Scene, attr)
+        try:
+            bpy.utils.unregister_class(cls)
+        except RuntimeError:
+            pass
+        _dynamic_classes[kind].remove(cls)
+
+
 def _register_props(kind, name, module):
     attr = prop_attr(kind, name)
     group = type(attr, (bpy.types.PropertyGroup,), {
@@ -146,7 +161,7 @@ def _register_props(kind, name, module):
         "_scene_attr": attr,
     })
     bpy.utils.register_class(group)
-    _dynamic_classes[kind].append(group)
+    _dynamic_classes[kind].append(group)  # before setattr, so a failure can be undone
     setattr(bpy.types.Scene, attr, bpy.props.PointerProperty(type=group))
 
 
@@ -188,20 +203,34 @@ def reload(kind):
          description(module) or f"{verb} {getattr(module, '__file__', name)}")
         for name, module in modules[kind].items()
     ]
+    failed = []
     for name, module in modules[kind].items():
-        if getattr(module, "PARAMS", None):
-            _register_props(kind, name, module)
-        if kind == SCRIPTS:
-            op = _make_script_operator(name, module)
-            bpy.utils.register_class(op)
-            _dynamic_classes[kind].append(op)
+        # One bad script (e.g. an ENUM default that isn't one of its items)
+        # must not stop the others from registering.
+        try:
+            if getattr(module, "PARAMS", None):
+                _register_props(kind, name, module)
+            if kind == SCRIPTS:
+                op = _make_script_operator(name, module)
+                bpy.utils.register_class(op)
+                _dynamic_classes[kind].append(op)
+        except Exception as exc:
+            print(f"[Script Runner] Failed to register {getattr(module, '__file__', name)}: {exc}")
+            failed.append(name)
+            _unregister_failed(kind, name)
+    for name in failed:
+        del modules[kind][name]
+    enum_items[kind] = [item for item in enum_items[kind] if item[0] not in failed]
     print(f"[Script Runner] Loaded {len(modules[kind])} {kind.lower()} "
           f"from {len(folders(kind))} folder(s)")
 
 
 def reload_all():
-    reload(SCRIPTS)
-    reload(NODES)
+    for kind in (SCRIPTS, NODES):
+        try:
+            reload(kind)
+        except Exception as exc:
+            print(f"[Script Runner] Reloading {kind.lower()} failed: {exc}")
 
 
 def unregister():

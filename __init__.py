@@ -17,9 +17,12 @@ def _define_groups_enabled():
 
 
 def _reload_on_startup():
-    registry.reload_all()
-    if _define_groups_enabled():
-        node_groups.define_quietly()
+    try:
+        registry.reload_all()
+    finally:
+        # Define node groups even if scanning the script folders failed.
+        if _define_groups_enabled():
+            node_groups.define_quietly()
     return None
 
 
@@ -50,6 +53,7 @@ def register():
 def unregister():
     if bpy.app.timers.is_registered(_reload_on_startup):
         bpy.app.timers.unregister(_reload_on_startup)
+    preferences.cancel_pending_reload()
     if _define_groups_on_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_define_groups_on_load)
     bpy.types.NODE_MT_context_menu.remove(node_groups.draw_context_menu)

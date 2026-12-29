@@ -61,8 +61,8 @@ class NODE_OT_run_script(bpy.types.Operator):
             return {"CANCELLED"}
         try:
             from nodebpy import geometry as g
-        except ImportError:
-            self.report({"ERROR"}, "Node scripts need the nodebpy package, which isn't importable")
+        except Exception as exc:  # a broken nodebpy can raise more than ImportError
+            self.report({"ERROR"}, f"Node scripts need the nodebpy package, which isn't importable ({exc})")
             return {"CANCELLED"}
 
         values = params_mod.collect(
@@ -70,25 +70,43 @@ class NODE_OT_run_script(bpy.types.Operator):
         )
         tree_name = values.pop("node_group_name", None) or registry.label(NODES, self.script_name, module)
 
-        # Rebuild in place so existing users of the node group keep it.
+        # Rebuild in place so existing users of the node group keep it. Only
+        # a geometry node group is rebuilt: a shader or compositor group of
+        # the same name is left alone (and a new geometry group is made).
         existing = bpy.data.node_groups.get(tree_name)
+        if existing is not None and existing.bl_idname != "GeometryNodeTree":
+            existing = None
+        # Keep a copy of the old contents to put back if build() fails.
+        backup = existing.copy() if existing is not None else None
         if existing is not None:
             existing.interface.clear()
             existing.nodes.clear()
 
+        builder = None
         try:
-            with g.tree(existing or tree_name) as tree:
+            builder = g.tree(existing or tree_name)
+            with builder as tree:
                 module.build(tree, values)
-                group = bpy.data.node_groups[tree_name]
+                group = builder.tree
                 if not any(
                     item.item_type == "SOCKET" and item.in_out == "OUTPUT"
                     for item in group.interface.items_tree
                 ):
                     tree.outputs.geometry("Output")
         except Exception as exc:
+            if existing is not None:
+                # Point every user at the saved copy and give it the old name.
+                existing.user_remap(backup)
+                bpy.data.node_groups.remove(existing)
+                backup.name = tree_name
+            elif builder is not None and builder.tree is not None:
+                bpy.data.node_groups.remove(builder.tree)
             self.report({"ERROR"}, f"Failed to build '{tree_name}': {exc}")
             return {"CANCELLED"}
 
+        if backup is not None:
+            bpy.data.node_groups.remove(backup)
+        tree_name = builder.tree.name
         self.report({"INFO"}, f"Built node tree: {tree_name}")
         return {"FINISHED"}
 
