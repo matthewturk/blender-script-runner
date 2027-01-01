@@ -10,8 +10,15 @@ def _folders_changed(self, context):
 
 
 def _deferred_reload():
+    if __package__ not in bpy.context.preferences.addons:
+        return None  # disabled before the timer fired
     registry.reload_all()
     return None
+
+
+def cancel_pending_reload():
+    if bpy.app.timers.is_registered(_deferred_reload):
+        bpy.app.timers.unregister(_deferred_reload)
 
 
 class SCRIPT_RUNNER_PG_folder(bpy.types.PropertyGroup):

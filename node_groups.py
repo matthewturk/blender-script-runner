@@ -40,8 +40,11 @@ for _sr_value in list(globals().values()):
 def _need_nodebpy():
     try:
         import nodebpy  # noqa: F401
-    except ImportError as exc:
-        raise RuntimeError("Node groups need the nodebpy package, which isn't importable") from exc
+    except Exception as exc:  # not just ImportError: a broken install can raise anything
+        raise RuntimeError(
+            f"Node groups need the nodebpy package, which isn't importable "
+            f"({type(exc).__name__}: {exc})"
+        ) from exc
 
 
 def group_files():
@@ -150,6 +153,11 @@ def _snake(name):
     return re.sub(r"[^0-9a-zA-Z]+", "_", name).strip("_").lower() or "node_group"
 
 
+def _comment(text):
+    """`text` on one line, safe to put after a #."""
+    return " ".join(str(text).split())
+
+
 def export_source(tree, keep_layout=False):
     """nodebpy source that recreates `tree` (and the groups it uses) as
     classes, with a header saying where it came from. Returns (source,
@@ -161,19 +169,24 @@ def export_source(tree, keep_layout=False):
     code = to_python(tree, top_level="class", strict=False, snapshot_positions=keep_layout)
     todos = len(re.findall(r"= None  # TODO", code))
     source_file = bpy.data.filepath or "an unsaved file"
+    # The tree name, file path and description are user text (backslashes in
+    # Windows paths, quotes...), so they go in comments, never in the
+    # docstring, where they could break the file's syntax.
     header = [
-        f'"""Node group "{tree.name}" as nodebpy code.',
+        '"""A node group as nodebpy code, exported by Script Runner.',
         "",
-        f"Exported by Script Runner from {source_file}",
-        f"on {datetime.date.today().isoformat()} with nodebpy {getattr(nodebpy, '__version__', '?')}.",
         "Put it in a Script Runner Node Groups folder and its groups are created",
         "in every file that doesn't have them.",
+        '"""',
+        "",
+        f"# Node group: {_comment(tree.name)}",
+        f"# Exported from: {_comment(source_file)}",
+        f"# On {datetime.date.today().isoformat()} with nodebpy {getattr(nodebpy, '__version__', '?')}",
     ]
     if getattr(tree, "description", ""):
-        header += ["", tree.description]
+        header += ["#"] + [f"# {_comment(line)}" for line in tree.description.splitlines()]
     if todos:
-        header += ["", f"{todos} node(s) had no nodebpy equivalent; look for '# TODO'."]
-    header.append('"""')
+        header += ["#", f"# {todos} node(s) had no nodebpy equivalent; look for '# TODO'."]
     source = "\n".join(header) + "\n\n" + code.rstrip() + "\n"
     compile(source, tree.name, "exec")  # never write a file that can't load
     return source, todos
@@ -290,9 +303,9 @@ def define_quietly():
     """Startup / load_post: create missing groups, print problems."""
     try:
         created, errors = define_missing()
-    except RuntimeError:
+    except RuntimeError as exc:
         if group_files():
-            print("[Script Runner] Node Groups folders have files, but nodebpy isn't importable")
+            print(f"[Script Runner] Node Groups folders have files, but: {exc}")
         return
     for path, message in errors:
         print(f"[Script Runner] {path}: {message}")
